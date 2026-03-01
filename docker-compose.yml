@@ -1,0 +1,166 @@
+version: "3.9"
+
+services:
+  nginx:
+    image: nginx:1.28-alpine
+    depends_on:
+      - php-fpm
+    volumes:
+      - media_data:/var/www/html/pub/media
+      - ./nginx/default.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/magento_server_common.conf:/etc/nginx/conf.d/magento_server_common.conf:ro
+    networks:
+      - frontend
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  varnish:
+    image: varnish:7.7
+    depends_on:
+      - nginx
+    ports:
+      - "80:80"
+    environment:
+      VARNISH_SIZE: 512m
+    command: ["varnishd", "-F", "-f", "/etc/varnish/default.vcl", "-s", "malloc,512m"]
+    volumes:
+      - ./varnish/default.vcl:/etc/varnish/default.vcl:ro
+    networks:
+      - frontend
+    healthcheck:
+      test: ["CMD", "varnishadm", "-T", "127.0.0.1:6082", "-S", "/etc/varnish/secret", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: php/Dockerfile
+    image: magento-php:8.4
+    environment:
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-magento}
+      DB_USER: ${DB_USER:-magento}
+      DB_PASSWORD: ${DB_PASSWORD:-magento}
+      CACHE_HOST: valkey
+      CACHE_PORT: 6379
+      CACHE_PASSWORD: ${VALKEY_PASSWORD:-}
+      QUEUE_HOST: rabbitmq
+      QUEUE_PORT: 5672
+      QUEUE_USER: ${RABBITMQ_USER:-magento}
+      QUEUE_PASSWORD: ${RABBITMQ_PASSWORD:-magento}
+      QUEUE_VHOST: ${RABBITMQ_VHOST:-/}
+      OPENSEARCH_HOST: opensearch
+      OPENSEARCH_PORT: 9200
+      OPENSEARCH_PREFIX: magento
+      BASE_URL: ${BASE_URL:-http://localhost/}
+      ADMIN_URI: ${ADMIN_URI:-admin}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin123!}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_FIRSTNAME: ${ADMIN_FIRSTNAME:-Admin}
+      ADMIN_LASTNAME: ${ADMIN_LASTNAME:-User}
+      SAMPLE_DATA: ${SAMPLE_DATA:-true}
+    volumes:
+      - media_data:/var/www/html/pub/media
+    networks:
+      - backend
+    deploy:
+      replicas: 3
+    healthcheck:
+      test: ["CMD", "php", "-v"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  db:
+    image: mariadb:11.4
+    command: ["mariadbd", "--innodb-buffer-pool-size=1G", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: ${DB_NAME:-magento}
+      MYSQL_USER: ${DB_USER:-magento}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-magento}
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  valkey:
+    image: valkey/valkey:8.0
+    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:-}"]
+    volumes:
+      - valkey_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD:-}", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-magento}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-magento}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - backend
+    ports:
+      - "15672:15672"  # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  opensearch:
+    image: opensearchproject/opensearch:3.0.0
+    environment:
+      discovery.type: single-node
+      cluster.name: magento-cluster
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+networks:
+  frontend:
+  backend:
+
+volumes:
+  db_data:
+  opensearch_data:
+  valkey_data:
+  rabbitmq_data:
+  media_data:

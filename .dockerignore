@@ -1,0 +1,15 @@
+.git
+.gitignore
+.idea
+.vscode
+node_modules
+vendor
+var
+generated
+pub/static
+pub/media
+Dockerfile
+*.log
+*.pid
+.env
+secrets
